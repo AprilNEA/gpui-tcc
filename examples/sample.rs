@@ -4,7 +4,7 @@ use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Bounds, Context, Entity, Pixels, SharedString, TitlebarOptions, Window, WindowBounds,
+    Bounds, Context, Entity, Pixels, SharedString, TitlebarOptions, Window, WindowBounds,
     WindowOptions, div, px, size,
 };
 use gpui_tcc::{Guide, PrivacyPanel};
@@ -24,16 +24,25 @@ struct Sample {
 }
 
 impl Sample {
-    fn request(&mut self, index: usize, window: &Window, cx: &mut App) {
+    fn request(&mut self, index: usize, window: &Window, cx: &mut Context<Self>) {
         let panel = PANELS[index];
         let mut guide = Guide::new(panel);
         if let Some(bounds) = self.buttons[index] {
             guide = guide.launch_from(bounds, window);
         }
-        self.status = match guide.present(cx) {
-            Ok(()) => format!("Guiding to {}", panel.title()).into(),
-            Err(error) => format!("{error:#}").into(),
-        };
+        let presented = guide.present(cx);
+        cx.spawn(async move |this, cx| {
+            let status = match presented.await {
+                Ok(()) => format!("Guiding to {}", panel.title()).into(),
+                Err(error) => format!("{error:#}").into(),
+            };
+            this.update(cx, |sample, cx| {
+                sample.status = status;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn panel_button(index: usize, this: &Entity<Self>) -> impl IntoElement {
@@ -52,10 +61,7 @@ impl Sample {
                     .primary()
                     .label(format!("Request {}", panel.title()))
                     .on_click(move |_, window, cx| {
-                        on_click.update(cx, |sample, cx| {
-                            sample.request(index, window, cx);
-                            cx.notify();
-                        });
+                        on_click.update(cx, |sample, cx| sample.request(index, window, cx));
                     }),
             )
     }
@@ -110,7 +116,7 @@ fn main() {
                 status: "Pick a permission to request".into(),
             })
         })
-        .expect("open the sample window");
+        .detach_and_log_err(cx);
         cx.activate(true);
     });
 }

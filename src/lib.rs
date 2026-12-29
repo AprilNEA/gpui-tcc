@@ -9,14 +9,14 @@
 //! [`Guide::present`] returns [`Error::Unsupported`].
 //!
 //! ```no_run
-//! use gpui::{App, Bounds, Pixels, Window};
+//! use gpui::{App, Bounds, Pixels, TaskExt as _, Window};
 //! use gpui_tcc::{Guide, PrivacyPanel};
 //!
 //! fn request_accessibility(button: Bounds<Pixels>, window: &Window, cx: &mut App) {
 //!     Guide::new(PrivacyPanel::Accessibility)
 //!         .launch_from(button, window)
 //!         .present(cx)
-//!         .expect("System Settings guide");
+//!         .detach_and_log_err(cx);
 //! }
 //! ```
 //!
@@ -29,7 +29,7 @@ mod overlay;
 mod panel;
 mod platform;
 
-use gpui::{App, Bounds, Pixels, SharedString, Window};
+use gpui::{App, Bounds, Pixels, SharedString, Task, Window};
 
 pub use host_app::HostApp;
 pub use panel::PrivacyPanel;
@@ -97,16 +97,22 @@ impl Guide {
 
     /// Opens System Settings and shows the overlay, replacing any guide already presented.
     ///
+    /// GPUI opens windows asynchronously, so the overlay is up once the returned task resolves.
+    /// Await the task or detach it; dropping it early cancels the guide. A guide that
+    /// [`dismiss`] or another `present` overtakes resolves to `Ok` without showing.
+    ///
     /// # Errors
     ///
-    /// Returns [`Error::Unsupported`] off macOS, [`Error::HostApp`] or [`Error::Io`] when the
-    /// running application cannot be described, and [`Error::OpenWindow`] when GPUI cannot open
-    /// the overlay window.
-    pub fn present(self, cx: &mut App) -> Result<(), Error> {
-        platform::ensure_supported()?;
-        let host = match self.host {
-            Some(host) => host,
-            None => HostApp::current()?,
+    /// The task resolves to [`Error::Unsupported`] off macOS, [`Error::HostApp`] or
+    /// [`Error::Io`] when the running application cannot be described, and
+    /// [`Error::OpenWindow`] when GPUI cannot open the overlay window.
+    pub fn present(self, cx: &mut App) -> Task<Result<(), Error>> {
+        if let Err(error) = platform::ensure_supported() {
+            return Task::ready(Err(error));
+        }
+        let host = match self.host.map_or_else(HostApp::current, Ok) {
+            Ok(host) => host,
+            Err(error) => return Task::ready(Err(error)),
         };
         let instruction = self.instruction.unwrap_or_else(|| {
             format!(

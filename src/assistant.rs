@@ -1,5 +1,7 @@
 //! Opens the overlay window, follows the System Settings window, and runs the launch animation.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -24,6 +26,9 @@ const ANIMATION_INTERVAL: Duration = Duration::from_millis(8);
 #[derive(Default)]
 pub(crate) struct Assistant {
     session: Option<Session>,
+    /// Counts `present` and `dismiss` calls. GPUI opens the overlay window after `present`
+    /// returns, so a window whose request is no longer the latest closes instead of showing.
+    request: u64,
 }
 
 impl Global for Assistant {}
@@ -57,9 +62,9 @@ pub(crate) fn present(
     instruction: SharedString,
     launch_from: Option<ScreenRect>,
     cx: &mut App,
-) -> Result<(), Error> {
-    platform::ensure_supported()?;
+) -> Task<Result<(), Error>> {
     dismiss(cx);
+    let request = cx.default_global::<Assistant>().request;
 
     let (width, height) = OVERLAY_SIZE;
     let options = WindowOptions {
@@ -77,26 +82,50 @@ pub(crate) fn present(
         window_background: WindowBackgroundAppearance::Transparent,
         ..WindowOptions::default()
     };
-    let mut native = None;
-    let overlay = cx
-        .open_window(options, |window, cx| {
-            native = platform::prepare_overlay(window);
+    // GPUI runs the builder later, so the native window comes back through a shared cell.
+    let prepared = Rc::new(Cell::new(None));
+    let opened = cx.open_window(options, {
+        let prepared = Rc::clone(&prepared);
+        move |window, cx| {
+            prepared.set(platform::prepare_overlay(window));
             cx.new(|_| Overlay::new(host, instruction))
+        }
+    });
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let overlay = opened.await.map_err(Error::OpenWindow)?;
+        cx.update(|cx| {
+            let superseded = cx.default_global::<Assistant>().request != request;
+            let native = prepared.take();
+            if superseded || native.is_none() {
+                overlay
+                    .update(cx, |_, window, _| window.remove_window())
+                    .ok();
+            }
+            if superseded {
+                return Ok(());
+            }
+            let native = native.ok_or_else(|| {
+                Error::OpenWindow(anyhow::anyhow!("the overlay window has no native window"))
+            })?;
+            cx.open_url(&panel.settings_url());
+            let tracker = track(cx);
+            cx.global_mut::<Assistant>().session = Some(Session {
+                overlay,
+                native,
+                phase: Phase::Pending { launch_from },
+                _tracker: tracker,
+            });
+            Ok(())
         })
-        .map_err(Error::OpenWindow)?;
-    let Some(native) = native else {
-        overlay
-            .update(cx, |_, window, _| window.remove_window())
-            .ok();
-        return Err(Error::OpenWindow(anyhow::anyhow!(
-            "the overlay window has no native window"
-        )));
-    };
-    cx.open_url(&panel.settings_url());
+    })
+}
 
-    // AppKit reports each native move and resize back to GPUI through a callback that needs
-    // to borrow the app, so the overlay is placed between updates rather than inside one.
-    let tracker = cx.spawn(async move |cx: &mut AsyncApp| {
+/// Follows the System Settings window until the session ends.
+///
+/// `AppKit` reports each native move and resize back to GPUI through a callback that needs to
+/// borrow the app, so the overlay is placed between updates rather than inside one.
+fn track(cx: &App) -> Task<()> {
+    cx.spawn(async move |cx: &mut AsyncApp| {
         loop {
             let Some((native, placement, interval)) = cx.update(advance) else {
                 return;
@@ -107,24 +136,13 @@ pub(crate) fn present(
             }
             cx.background_executor().timer(interval).await;
         }
-    });
-    cx.set_global(Assistant {
-        session: Some(Session {
-            overlay,
-            native,
-            phase: Phase::Pending { launch_from },
-            _tracker: tracker,
-        }),
-    });
-    Ok(())
+    })
 }
 
 pub(crate) fn dismiss(cx: &mut App) {
-    if !cx.has_global::<Assistant>() {
-        return;
-    }
-    let assistant = cx.remove_global::<Assistant>();
-    if let Some(session) = assistant.session {
+    let assistant = cx.default_global::<Assistant>();
+    assistant.request += 1;
+    if let Some(session) = assistant.session.take() {
         session
             .overlay
             .update(cx, |_, window, _| window.remove_window())

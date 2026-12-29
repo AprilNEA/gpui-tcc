@@ -1,6 +1,6 @@
 [package]
 name = "gpui-tcc"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
@@ -12,8 +12,8 @@ categories = ["gui", "os::macos-apis"]
 
 [dependencies]
 anyhow = "1"
-# GPUI itself rather than gpui-kit, so the guide shares whichever 0.3 snapshot the host app pins.
-gpui = { package = "gpui-pre", version = "0.3.10", default-features = false }
+# GPUI itself rather than gpui-kit, so the guide shares whichever 0.3 release the host app uses.
+gpui = { version = "0.3.0", default-features = false }
 raw-window-handle = "0.6"
 thiserror = "2"
 
@@ -70,7 +70,7 @@ objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
 ] }
 
 [dev-dependencies]
-gpui-kit = "0.9"
+gpui-kit = "1.2"
 
 [lints.rust]
 missing_docs = "warn"
